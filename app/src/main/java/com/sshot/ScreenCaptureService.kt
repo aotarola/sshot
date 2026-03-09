@@ -8,6 +8,7 @@ import android.app.Service
 import android.app.usage.UsageStatsManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
 import android.graphics.PixelFormat
 import android.hardware.display.DisplayManager
@@ -61,7 +62,6 @@ class ScreenCaptureService : Service() {
     override fun onCreate() {
         super.onCreate()
         createNotificationChannel()
-        startForeground(NOTIFICATION_ID, buildNotification())
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -80,7 +80,16 @@ class ScreenCaptureService : Service() {
         if (intent?.hasExtra(EXTRA_RESULT_CODE) == true) {
             resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, 0)
             resultData = intent.getParcelableExtra(EXTRA_RESULT_DATA, Intent::class.java)
-            setupProjection()
+            // On SDK 34+, must startForeground with mediaProjection type first,
+            // then obtain the MediaProjection
+            startForeground(
+                NOTIFICATION_ID,
+                buildNotification(),
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+            )
+            val projectionManager = getSystemService(MediaProjectionManager::class.java)
+            mediaProjection = projectionManager.getMediaProjection(resultCode, resultData!!)
+            setupVirtualDisplay()
         }
         return START_STICKY
     }
@@ -94,9 +103,14 @@ class ScreenCaptureService : Service() {
         super.onDestroy()
     }
 
-    private fun setupProjection() {
-        val projectionManager = getSystemService(MediaProjectionManager::class.java)
-        mediaProjection = projectionManager.getMediaProjection(resultCode, resultData!!)
+    private fun setupVirtualDisplay() {
+        // Android 14+ requires registering a callback before creating VirtualDisplay
+        mediaProjection?.registerCallback(object : MediaProjection.Callback() {
+            override fun onStop() {
+                virtualDisplay?.release()
+                imageReader?.close()
+            }
+        }, handler)
 
         val windowManager = getSystemService(WindowManager::class.java)
         val metrics = DisplayMetrics()
@@ -193,7 +207,7 @@ class ScreenCaptureService : Service() {
     }
 
     private fun saveWebP(bitmap: Bitmap, filename: String): File {
-        val dir = File(Environment.getExternalStorageDirectory(), "SShot")
+        val dir = File(getExternalFilesDir(null), "SShot")
         dir.mkdirs()
         val file = File(dir, filename)
         FileOutputStream(file).use { out ->
