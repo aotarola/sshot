@@ -28,6 +28,14 @@
             android:foregroundServiceType="mediaProjection"
             android:exported="false" />
 
+        <receiver
+            android:name=".CaptureReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.sshot.CAPTURE" />
+            </intent-filter>
+        </receiver>
+
     </application>
 
 </manifest>
