@@ -155,6 +155,12 @@ class ScreenCaptureService : Service() {
 
             showCaptureNotification(file.name)
 
+            // Broadcast file path so overlay can show preview
+            sendBroadcast(Intent("com.sshot.CAPTURE_DONE").apply {
+                setPackage(packageName)
+                putExtra("file_path", file.absolutePath)
+            })
+
             if (share) {
                 shareFile(file)
             }
