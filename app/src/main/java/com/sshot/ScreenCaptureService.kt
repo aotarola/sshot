@@ -28,6 +28,7 @@ import java.io.FileOutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import androidx.core.content.FileProvider
 
 class ScreenCaptureService : Service() {
 
@@ -66,6 +67,10 @@ class ScreenCaptureService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == "com.sshot.DO_CAPTURE") {
             captureScreen()
+            return START_STICKY
+        }
+        if (intent?.action == "com.sshot.DO_CAPTURE_AND_SHARE") {
+            captureScreen(share = true)
             return START_STICKY
         }
         if (intent?.action == ACTION_STOP) {
@@ -114,7 +119,7 @@ class ScreenCaptureService : Service() {
         )
     }
 
-    fun captureScreen() {
+    fun captureScreen(share: Boolean = false) {
         handler.postDelayed({
             val image = imageReader?.acquireLatestImage() ?: run {
                 Toast.makeText(this, "No image available", Toast.LENGTH_SHORT).show()
@@ -133,7 +138,24 @@ class ScreenCaptureService : Service() {
             scaled.recycle()
 
             Toast.makeText(this, "Saved: ${file.name}", Toast.LENGTH_SHORT).show()
+
+            if (share) {
+                shareFile(file)
+            }
         }, 100)
+    }
+
+    private fun shareFile(file: File) {
+        val uri = FileProvider.getUriForFile(this, "com.sshot.fileprovider", file)
+        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+            type = "image/webp"
+            putExtra(Intent.EXTRA_STREAM, uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        startActivity(Intent.createChooser(shareIntent, "Share screenshot").apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        })
     }
 
     private fun imageToBitmap(image: Image): Bitmap {

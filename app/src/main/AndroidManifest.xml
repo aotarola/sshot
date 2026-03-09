@@ -28,11 +28,22 @@
             android:foregroundServiceType="mediaProjection"
             android:exported="false" />
 
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="com.sshot.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
+
         <receiver
             android:name=".CaptureReceiver"
             android:exported="true">
             <intent-filter>
                 <action android:name="com.sshot.CAPTURE" />
+                <action android:name="com.sshot.CAPTURE_AND_SHARE" />
             </intent-filter>
         </receiver>
 
