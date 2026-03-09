@@ -23,6 +23,11 @@
             </intent-filter>
         </activity>
 
+        <service
+            android:name=".ScreenCaptureService"
+            android:foregroundServiceType="mediaProjection"
+            android:exported="false" />
+
     </application>
 
 </manifest>
