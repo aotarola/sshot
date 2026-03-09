@@ -11,13 +11,21 @@ import android.os.IBinder
 
 class ScreenCaptureService : Service() {
 
+    private var resultCode: Int = 0
+    private var resultData: Intent? = null
+
     companion object {
         const val CHANNEL_ID = "sshot_channel"
         const val NOTIFICATION_ID = 1
         const val ACTION_STOP = "com.sshot.STOP"
+        const val EXTRA_RESULT_CODE = "result_code"
+        const val EXTRA_RESULT_DATA = "result_data"
 
-        fun start(context: Context) {
-            val intent = Intent(context, ScreenCaptureService::class.java)
+        fun start(context: Context, resultCode: Int, data: Intent) {
+            val intent = Intent(context, ScreenCaptureService::class.java).apply {
+                putExtra(EXTRA_RESULT_CODE, resultCode)
+                putExtra(EXTRA_RESULT_DATA, data)
+            }
             context.startForegroundService(intent)
         }
     }
@@ -32,6 +40,10 @@ class ScreenCaptureService : Service() {
         if (intent?.action == ACTION_STOP) {
             stopSelf()
             return START_NOT_STICKY
+        }
+        if (intent?.hasExtra(EXTRA_RESULT_CODE) == true) {
+            resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, 0)
+            resultData = intent.getParcelableExtra(EXTRA_RESULT_DATA, Intent::class.java)
         }
         return START_STICKY
     }
