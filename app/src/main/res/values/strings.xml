@@ -1,4 +1,4 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="accessibility_description">Press Volume Up + Volume Down together to capture an optimized screenshot.</string>
+    <string name="accessibility_description">Tap the accessibility button or use the accessibility shortcut to capture an optimized screenshot.</string>
 </resources>

@@ -90,6 +90,7 @@ class ScreenCaptureService : Service() {
             val projectionManager = getSystemService(MediaProjectionManager::class.java)
             mediaProjection = projectionManager.getMediaProjection(resultCode, resultData!!)
             setupVirtualDisplay()
+            sendBroadcast(Intent("com.sshot.SERVICE_STARTED").setPackage(packageName))
         }
         return START_STICKY
     }
@@ -97,6 +98,7 @@ class ScreenCaptureService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
+        sendBroadcast(Intent("com.sshot.SERVICE_STOPPED").setPackage(packageName))
         virtualDisplay?.release()
         imageReader?.close()
         mediaProjection?.stop()
@@ -151,7 +153,7 @@ class ScreenCaptureService : Service() {
             val file = saveWebP(scaled, filename)
             scaled.recycle()
 
-            Toast.makeText(this, "Saved: ${file.name}", Toast.LENGTH_SHORT).show()
+            showCaptureNotification(file.name)
 
             if (share) {
                 shareFile(file)
@@ -238,6 +240,17 @@ class ScreenCaptureService : Service() {
         }
         val manager = getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(channel)
+    }
+
+    private fun showCaptureNotification(filename: String) {
+        val manager = getSystemService(NotificationManager::class.java)
+        val notification = Notification.Builder(this, CHANNEL_ID)
+            .setContentTitle("Screenshot captured")
+            .setContentText(filename)
+            .setSmallIcon(android.R.drawable.ic_menu_camera)
+            .setTimeoutAfter(3000)
+            .build()
+        manager.notify(NOTIFICATION_ID + 1, notification)
     }
 
     private fun buildNotification(): Notification {

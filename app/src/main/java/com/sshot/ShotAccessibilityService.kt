@@ -1,72 +1,159 @@
 package com.sshot
 
 import android.accessibilityservice.AccessibilityService
-import android.accessibilityservice.AccessibilityServiceInfo
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
-import android.view.KeyEvent
+import android.content.IntentFilter
+import android.graphics.PixelFormat
+import android.os.Handler
+import android.os.Looper
+import android.util.Log
+import android.view.Gravity
+import android.view.MotionEvent
+import android.view.View
+import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
+import android.widget.FrameLayout
+import android.widget.ImageView
 
 class ShotAccessibilityService : AccessibilityService() {
 
-    private var volUpPressed = false
-    private var volDownPressed = false
-    private var lastVolUpTime = 0L
-    private var lastVolDownTime = 0L
+    companion object {
+        private const val TAG = "ShotAccessibility"
+    }
+
+    private var overlayView: View? = null
+    private var overlayParams: WindowManager.LayoutParams? = null
+    private var windowManager: WindowManager? = null
+    private val handler = Handler(Looper.getMainLooper())
+    private var lastCaptureTime = 0L
+    private var overlayAdded = false
+
+    private val serviceStateReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            when (intent.action) {
+                "com.sshot.SERVICE_STARTED" -> showOverlay()
+                "com.sshot.SERVICE_STOPPED" -> hideOverlay()
+            }
+        }
+    }
 
     override fun onServiceConnected() {
         super.onServiceConnected()
-        serviceInfo = serviceInfo.apply {
-            flags = flags or AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS
+        Log.d(TAG, "Service connected")
+        windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
+        createOverlay()
+
+        val filter = IntentFilter().apply {
+            addAction("com.sshot.SERVICE_STARTED")
+            addAction("com.sshot.SERVICE_STOPPED")
+        }
+        registerReceiver(serviceStateReceiver, filter, RECEIVER_NOT_EXPORTED)
+    }
+
+    private fun createOverlay() {
+        val button = ImageView(this).apply {
+            setImageResource(android.R.drawable.ic_menu_camera)
+            setPadding(16, 16, 16, 16)
+            setBackgroundColor(0xDD333333.toInt())
+        }
+
+        val container = FrameLayout(this).apply {
+            addView(button, FrameLayout.LayoutParams(120, 120))
+        }
+
+        overlayParams = WindowManager.LayoutParams(
+            120,
+            120,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.END or Gravity.CENTER_VERTICAL
+        }
+
+        var initialX = 0
+        var initialY = 0
+        var initialTouchX = 0f
+        var initialTouchY = 0f
+        var moved = false
+
+        container.setOnTouchListener { _, event ->
+            when (event.action) {
+                MotionEvent.ACTION_DOWN -> {
+                    initialX = overlayParams!!.x
+                    initialY = overlayParams!!.y
+                    initialTouchX = event.rawX
+                    initialTouchY = event.rawY
+                    moved = false
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = (initialTouchX - event.rawX).toInt()
+                    val dy = (event.rawY - initialTouchY).toInt()
+                    if (Math.abs(dx) > 10 || Math.abs(dy) > 10) moved = true
+                    overlayParams!!.x = initialX + dx
+                    overlayParams!!.y = initialY + dy
+                    windowManager?.updateViewLayout(container, overlayParams)
+                    true
+                }
+                MotionEvent.ACTION_UP -> {
+                    if (!moved) {
+                        triggerCapture()
+                    }
+                    true
+                }
+                else -> false
+            }
+        }
+
+        overlayView = container
+        // Start hidden — will show when capture service starts
+    }
+
+    private fun showOverlay() {
+        if (!overlayAdded && overlayView != null) {
+            Log.d(TAG, "Showing overlay")
+            windowManager?.addView(overlayView, overlayParams)
+            overlayAdded = true
         }
     }
 
-    override fun onKeyEvent(event: KeyEvent): Boolean {
-        val now = System.currentTimeMillis()
-
-        when (event.keyCode) {
-            KeyEvent.KEYCODE_VOLUME_UP -> {
-                if (event.action == KeyEvent.ACTION_DOWN) {
-                    volUpPressed = true
-                    lastVolUpTime = now
-                } else if (event.action == KeyEvent.ACTION_UP) {
-                    volUpPressed = false
-                }
-            }
-            KeyEvent.KEYCODE_VOLUME_DOWN -> {
-                if (event.action == KeyEvent.ACTION_DOWN) {
-                    volDownPressed = true
-                    lastVolDownTime = now
-                } else if (event.action == KeyEvent.ACTION_UP) {
-                    volDownPressed = false
-                }
-            }
-            else -> return super.onKeyEvent(event)
+    private fun hideOverlay() {
+        if (overlayAdded && overlayView != null) {
+            Log.d(TAG, "Hiding overlay")
+            windowManager?.removeView(overlayView)
+            overlayAdded = false
         }
-
-        // Both pressed within 300ms of each other
-        if (volUpPressed && volDownPressed &&
-            kotlin.math.abs(lastVolUpTime - lastVolDownTime) < 300
-        ) {
-            volUpPressed = false
-            volDownPressed = false
-            triggerCapture()
-            return true // consume the event
-        }
-
-        return super.onKeyEvent(event)
     }
 
     private fun triggerCapture() {
-        val intent = Intent("com.sshot.CAPTURE")
-        intent.setClassName(packageName, "com.sshot.CaptureReceiver")
-        sendBroadcast(intent)
+        val now = System.currentTimeMillis()
+        if (now - lastCaptureTime < 1000) return
+        lastCaptureTime = now
+
+        Log.d(TAG, "Overlay button tapped — hiding and capturing")
+
+        overlayView?.visibility = View.INVISIBLE
+
+        handler.postDelayed({
+            val intent = Intent("com.sshot.CAPTURE")
+            intent.setClassName(packageName, "com.sshot.CaptureReceiver")
+            sendBroadcast(intent)
+
+            handler.postDelayed({
+                overlayView?.visibility = View.VISIBLE
+            }, 300)
+        }, 100)
     }
 
-    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        // Not used — we only need key event filtering
+    override fun onDestroy() {
+        hideOverlay()
+        try { unregisterReceiver(serviceStateReceiver) } catch (_: Exception) {}
+        super.onDestroy()
     }
 
-    override fun onInterrupt() {
-        // Required override
-    }
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
+    override fun onInterrupt() {}
 }
