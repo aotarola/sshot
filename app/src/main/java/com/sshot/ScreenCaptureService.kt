@@ -5,14 +5,41 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.app.usage.UsageStatsManager
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.PixelFormat
+import android.hardware.display.DisplayManager
+import android.hardware.display.VirtualDisplay
+import android.media.Image
+import android.media.ImageReader
+import android.media.projection.MediaProjection
+import android.media.projection.MediaProjectionManager
+import android.os.Environment
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
+import android.util.DisplayMetrics
+import android.view.WindowManager
+import android.widget.Toast
+import java.io.File
+import java.io.FileOutputStream
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 class ScreenCaptureService : Service() {
 
     private var resultCode: Int = 0
     private var resultData: Intent? = null
+    private var mediaProjection: MediaProjection? = null
+    private var virtualDisplay: VirtualDisplay? = null
+    private var imageReader: ImageReader? = null
+    private val handler = Handler(Looper.getMainLooper())
+    private var screenWidth = 0
+    private var screenHeight = 0
+    private var screenDensity = 0
 
     companion object {
         const val CHANNEL_ID = "sshot_channel"
@@ -44,6 +71,7 @@ class ScreenCaptureService : Service() {
         if (intent?.hasExtra(EXTRA_RESULT_CODE) == true) {
             resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, 0)
             resultData = intent.getParcelableExtra(EXTRA_RESULT_DATA, Intent::class.java)
+            setupProjection()
         }
         return START_STICKY
     }
@@ -51,7 +79,113 @@ class ScreenCaptureService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
+        virtualDisplay?.release()
+        imageReader?.close()
+        mediaProjection?.stop()
         super.onDestroy()
+    }
+
+    private fun setupProjection() {
+        val projectionManager = getSystemService(MediaProjectionManager::class.java)
+        mediaProjection = projectionManager.getMediaProjection(resultCode, resultData!!)
+
+        val windowManager = getSystemService(WindowManager::class.java)
+        val metrics = DisplayMetrics()
+        @Suppress("DEPRECATION")
+        windowManager.defaultDisplay.getRealMetrics(metrics)
+        screenWidth = metrics.widthPixels
+        screenHeight = metrics.heightPixels
+        screenDensity = metrics.densityDpi
+
+        imageReader = ImageReader.newInstance(
+            screenWidth, screenHeight,
+            PixelFormat.RGBA_8888, 2
+        )
+
+        virtualDisplay = mediaProjection?.createVirtualDisplay(
+            "sshot",
+            screenWidth, screenHeight, screenDensity,
+            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+            imageReader!!.surface, null, handler
+        )
+    }
+
+    fun captureScreen() {
+        handler.postDelayed({
+            val image = imageReader?.acquireLatestImage() ?: run {
+                Toast.makeText(this, "No image available", Toast.LENGTH_SHORT).show()
+                return@postDelayed
+            }
+
+            val bitmap = imageToBitmap(image)
+            image.close()
+
+            val scaled = scaleBitmap(bitmap, 720)
+            bitmap.recycle()
+
+            val foregroundApp = getForegroundApp()
+            val filename = buildFilename(foregroundApp)
+            val file = saveWebP(scaled, filename)
+            scaled.recycle()
+
+            Toast.makeText(this, "Saved: ${file.name}", Toast.LENGTH_SHORT).show()
+        }, 100)
+    }
+
+    private fun imageToBitmap(image: Image): Bitmap {
+        val plane = image.planes[0]
+        val buffer = plane.buffer
+        val pixelStride = plane.pixelStride
+        val rowStride = plane.rowStride
+        val rowPadding = rowStride - pixelStride * screenWidth
+
+        val bitmap = Bitmap.createBitmap(
+            screenWidth + rowPadding / pixelStride,
+            screenHeight,
+            Bitmap.Config.ARGB_8888
+        )
+        bitmap.copyPixelsFromBuffer(buffer)
+
+        return if (rowPadding > 0) {
+            val cropped = Bitmap.createBitmap(bitmap, 0, 0, screenWidth, screenHeight)
+            bitmap.recycle()
+            cropped
+        } else {
+            bitmap
+        }
+    }
+
+    private fun scaleBitmap(bitmap: Bitmap, targetWidth: Int): Bitmap {
+        val ratio = targetWidth.toFloat() / bitmap.width
+        val targetHeight = (bitmap.height * ratio).toInt()
+        return Bitmap.createScaledBitmap(bitmap, targetWidth, targetHeight, true)
+    }
+
+    private fun buildFilename(packageName: String): String {
+        val timestamp = SimpleDateFormat("yyyy-MM-dd_HH-mm-ss", Locale.US).format(Date())
+        return "sshot_${packageName}_$timestamp.webp"
+    }
+
+    private fun saveWebP(bitmap: Bitmap, filename: String): File {
+        val dir = File(Environment.getExternalStorageDirectory(), "SShot")
+        dir.mkdirs()
+        val file = File(dir, filename)
+        FileOutputStream(file).use { out ->
+            bitmap.compress(Bitmap.CompressFormat.WEBP_LOSSY, 65, out)
+        }
+        return file
+    }
+
+    private fun getForegroundApp(): String {
+        val usageStatsManager = getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager
+        val now = System.currentTimeMillis()
+        val stats = usageStatsManager.queryUsageStats(
+            UsageStatsManager.INTERVAL_BEST, now - 5000, now
+        )
+        return stats
+            ?.maxByOrNull { it.lastTimeUsed }
+            ?.packageName
+            ?: "unknown"
     }
 
     private fun createNotificationChannel() {
