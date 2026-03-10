@@ -30,6 +30,7 @@ class ShotAccessibilityService : AccessibilityService() {
     companion object {
         private const val TAG = "ShotAccessibility"
         private const val PREVIEW_DISMISS_DELAY = 5000L
+        private const val POLL_INTERVAL = 2000L
     }
 
     private var overlayView: View? = null
@@ -41,32 +42,62 @@ class ShotAccessibilityService : AccessibilityService() {
     private var overlayAdded = false
     private var previewAdded = false
     private var dismissPreviewRunnable: Runnable? = null
+    private var polling = false
 
-    private val serviceStateReceiver = object : BroadcastReceiver() {
+    private val captureDoneReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
-            when (intent.action) {
-                "com.sshot.SERVICE_STARTED" -> showOverlay()
-                "com.sshot.SERVICE_STOPPED" -> hideOverlay()
-                "com.sshot.CAPTURE_DONE" -> {
-                    val filePath = intent.getStringExtra("file_path") ?: return
-                    showPreview(filePath)
-                }
+            if (intent.action == "com.sshot.CAPTURE_DONE") {
+                val filePath = intent.getStringExtra("file_path") ?: return
+                showPreview(filePath)
             }
         }
     }
 
+    private val pollRunnable = object : Runnable {
+        override fun run() {
+            val running = isCaptureServiceRunning()
+            Log.d(TAG, "Poll: capture service running=$running, overlayAdded=$overlayAdded")
+            if (running && !overlayAdded) {
+                showOverlay()
+            } else if (!running && overlayAdded) {
+                hideOverlay()
+            }
+            if (polling) {
+                handler.postDelayed(this, POLL_INTERVAL)
+            }
+        }
+    }
+
+    private fun isCaptureServiceRunning(): Boolean {
+        // Flag file written by ScreenCaptureService — filesDir is shared across processes
+        val flag = File(filesDir, ".capture_running")
+        return flag.exists()
+    }
+
     override fun onServiceConnected() {
         super.onServiceConnected()
-        Log.d(TAG, "Service connected")
+        Log.d(TAG, "Accessibility service connected")
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
         createOverlay()
 
         val filter = IntentFilter().apply {
-            addAction("com.sshot.SERVICE_STARTED")
-            addAction("com.sshot.SERVICE_STOPPED")
             addAction("com.sshot.CAPTURE_DONE")
         }
-        registerReceiver(serviceStateReceiver, filter, RECEIVER_NOT_EXPORTED)
+        registerReceiver(captureDoneReceiver, filter, RECEIVER_NOT_EXPORTED)
+
+        startPolling()
+    }
+
+    private fun startPolling() {
+        if (!polling) {
+            polling = true
+            handler.post(pollRunnable)
+        }
+    }
+
+    private fun stopPolling() {
+        polling = false
+        handler.removeCallbacks(pollRunnable)
     }
 
     private fun dpToPx(dp: Int): Int {
@@ -103,6 +134,8 @@ class ShotAccessibilityService : AccessibilityService() {
         var initialTouchX = 0f
         var initialTouchY = 0f
         var moved = false
+        var downTime = 0L
+        val longPressThreshold = 1000L
 
         container.setOnTouchListener { _, event ->
             when (event.action) {
@@ -112,6 +145,7 @@ class ShotAccessibilityService : AccessibilityService() {
                     initialTouchX = event.rawX
                     initialTouchY = event.rawY
                     moved = false
+                    downTime = System.currentTimeMillis()
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
@@ -124,7 +158,12 @@ class ShotAccessibilityService : AccessibilityService() {
                     true
                 }
                 MotionEvent.ACTION_UP -> {
-                    if (!moved) {
+                    val holdDuration = System.currentTimeMillis() - downTime
+                    if (!moved && holdDuration >= longPressThreshold) {
+                        // Long press = stop service
+                        Log.d(TAG, "Long press detected — stopping service")
+                        stopCaptureService()
+                    } else if (!moved) {
                         triggerCapture()
                     }
                     true
@@ -152,6 +191,15 @@ class ShotAccessibilityService : AccessibilityService() {
         }
     }
 
+    private fun stopCaptureService() {
+        // Delete flag so polling detects the change
+        File(filesDir, ".capture_running").delete()
+        // Send broadcast to stop the service
+        val intent = Intent("com.sshot.STOP")
+        intent.setClassName(packageName, "com.sshot.CaptureReceiver")
+        sendBroadcast(intent)
+    }
+
     private fun triggerCapture() {
         val now = System.currentTimeMillis()
         if (now - lastCaptureTime < 1000) return
@@ -176,7 +224,6 @@ class ShotAccessibilityService : AccessibilityService() {
     // region Screenshot Preview
 
     private fun showPreview(filePath: String) {
-        // Dismiss existing preview if any
         dismissPreview()
 
         val file = File(filePath)
@@ -187,7 +234,6 @@ class ShotAccessibilityService : AccessibilityService() {
         val margin = dpToPx(16)
         val cornerRadius = dpToPx(12).toFloat()
 
-        // Thumbnail
         val thumbnail = ImageView(this).apply {
             val bitmapOptions = BitmapFactory.Options().apply { inSampleSize = 4 }
             val bmp = BitmapFactory.decodeFile(filePath, bitmapOptions)
@@ -200,7 +246,6 @@ class ShotAccessibilityService : AccessibilityService() {
             clipToOutline = true
         }
 
-        // Share button
         val shareButton = TextView(this).apply {
             text = "Share"
             setTextColor(Color.WHITE)
@@ -217,7 +262,6 @@ class ShotAccessibilityService : AccessibilityService() {
             }
         }
 
-        // Dismiss button
         val dismissButton = TextView(this).apply {
             text = "✕"
             setTextColor(Color.WHITE)
@@ -228,7 +272,6 @@ class ShotAccessibilityService : AccessibilityService() {
             }
         }
 
-        // Container
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -272,7 +315,6 @@ class ShotAccessibilityService : AccessibilityService() {
         windowManager?.addView(container, params)
         previewAdded = true
 
-        // Auto-dismiss after 5 seconds
         dismissPreviewRunnable = Runnable { dismissPreview() }
         handler.postDelayed(dismissPreviewRunnable!!, PREVIEW_DISMISS_DELAY)
     }
@@ -303,9 +345,10 @@ class ShotAccessibilityService : AccessibilityService() {
     // endregion
 
     override fun onDestroy() {
+        stopPolling()
         dismissPreview()
         hideOverlay()
-        try { unregisterReceiver(serviceStateReceiver) } catch (_: Exception) {}
+        try { unregisterReceiver(captureDoneReceiver) } catch (_: Exception) {}
         super.onDestroy()
     }
 

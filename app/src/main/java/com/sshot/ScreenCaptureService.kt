@@ -22,6 +22,7 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.util.DisplayMetrics
+import android.util.Log
 import android.view.WindowManager
 import android.widget.Toast
 import java.io.File
@@ -74,6 +75,9 @@ class ScreenCaptureService : Service() {
             return START_STICKY
         }
         if (intent?.action == ACTION_STOP) {
+            Log.d("ScreenCapture", "ACTION_STOP received, clearing flag and stopping")
+            setRunningFlag(false)
+            sendBroadcast(Intent("com.sshot.SERVICE_STOPPED").setPackage(packageName))
             stopSelf()
             return START_NOT_STICKY
         }
@@ -90,19 +94,39 @@ class ScreenCaptureService : Service() {
             val projectionManager = getSystemService(MediaProjectionManager::class.java)
             mediaProjection = projectionManager.getMediaProjection(resultCode, resultData!!)
             setupVirtualDisplay()
+            setRunningFlag(true)
             sendBroadcast(Intent("com.sshot.SERVICE_STARTED").setPackage(packageName))
         }
         return START_STICKY
     }
 
-    override fun onBind(intent: Intent?): IBinder? = null
+    private val binder = LocalBinder()
+
+    inner class LocalBinder : android.os.Binder() {
+        fun getService(): ScreenCaptureService = this@ScreenCaptureService
+    }
+
+    override fun onBind(intent: Intent?): IBinder = binder
 
     override fun onDestroy() {
+        Log.d("ScreenCapture", "onDestroy called, clearing flag")
+        setRunningFlag(false)
         sendBroadcast(Intent("com.sshot.SERVICE_STOPPED").setPackage(packageName))
         virtualDisplay?.release()
         imageReader?.close()
         mediaProjection?.stop()
         super.onDestroy()
+    }
+
+    private fun setRunningFlag(running: Boolean) {
+        val flag = File(filesDir, ".capture_running")
+        Log.d("ScreenCapture", "setRunningFlag($running) path=${flag.absolutePath}")
+        if (running) {
+            flag.createNewFile()
+        } else {
+            val deleted = flag.delete()
+            Log.d("ScreenCapture", "Flag delete result: $deleted, exists after: ${flag.exists()}")
+        }
     }
 
     private fun setupVirtualDisplay() {
@@ -260,11 +284,11 @@ class ScreenCaptureService : Service() {
     }
 
     private fun buildNotification(): Notification {
-        val stopIntent = Intent(this, ScreenCaptureService::class.java).apply {
-            action = ACTION_STOP
+        val stopIntent = Intent(this, CaptureReceiver::class.java).apply {
+            action = "com.sshot.STOP"
         }
-        val stopPendingIntent = PendingIntent.getService(
-            this, 0, stopIntent,
+        val stopPendingIntent = PendingIntent.getBroadcast(
+            this, 99, stopIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 

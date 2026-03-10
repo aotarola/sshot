@@ -44,6 +44,7 @@
             <intent-filter>
                 <action android:name="com.sshot.CAPTURE" />
                 <action android:name="com.sshot.CAPTURE_AND_SHARE" />
+                <action android:name="com.sshot.STOP" />
             </intent-filter>
         </receiver>
 
@@ -61,6 +62,7 @@
         <service
             android:name=".ShotAccessibilityService"
             android:label="SShot Capture"
+            android:process=":accessibility"
             android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE"
             android:exported="false">
             <intent-filter>
